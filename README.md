@@ -17,6 +17,7 @@ Open the same page on two devices with the same room code:
 
 - Phone: `?role=cam&room=node` — runs the camera and hand tracking, sends the hand landmarks.
 - Screen: `?role=view&room=node` — draws the visuals and plays the sound. Any number of screens can join.
+  It starts by itself; if the browser blocks sound, one key press or click on that device unlocks it.
 
 The devices talk directly over WebRTC (PeerJS), using PeerJS's public server only to find each other, so
 there is no backend to deploy. `&peer=host:port` points both at a self-hosted PeerJS server instead.

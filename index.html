@@ -23,6 +23,8 @@
   .go { font-size: 15px; padding: 12px 26px; color: #fff; background: rgba(255,255,255,.22); border: 1px solid rgba(255,255,255,.5); }
   #room { font-size: 12px; opacity: .85; }
   #msg { min-height: 1.4em; font-size: 13px; }
+  #hint { position: fixed; top: max(8px, env(safe-area-inset-top)); right: 10px; font-size: 12px; color: #334;
+    background: rgba(255,255,255,.7); padding: 6px 10px; border-radius: 8px; pointer-events: none; }
   .hidden { display: none !important; }
 </style>
 </head>
@@ -31,6 +33,7 @@
 <canvas id="gl"></canvas>
 <canvas id="ui"></canvas>
 <div id="hud">–</div>
+<div id="hint" class="hidden">Sound is blocked by the browser – press any key or click once</div>
 <div id="bar">
   <button id="soundBtn">Sound: Space</button>
   <button id="scaleBtn">Scale: Pentatonic</button>
@@ -493,11 +496,12 @@ function onHubData(d) {
 const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-' };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
+  $('hint').classList.toggle('hidden', !(role === 'view' && ctx && ctx.state !== 'running'));
   const base = (ctx?.baseLatency || 0) * 1000;
   const out = ctx?.outputLatency != null ? ctx.outputLatency * 1000 : null;
   const audio = out != null ? Math.max(out, base) : base;
   const audioLine = `audio out  ${audio.toFixed(0)} ms${out == null ? ' (buffer only)' : ''} · ` +
-    `${ctx ? (ctx.state === 'running' ? 'on' : 'BLOCKED – tap the screen') : 'off'} · level ${(level * 100).toFixed(0)}%\n`;
+    `${ctx ? (ctx.state === 'running' ? 'on' : 'BLOCKED – press any key') : 'off'} · level ${(level * 100).toFixed(0)}%\n`;
   if (role === 'view') {
     const r = net.remote, live = r && performance.now() - net.lastRx < 1000;
     const hop = net.rtt != null ? net.rtt / 2 : null;
@@ -567,7 +571,9 @@ async function start(chosen) {
     history.replaceState(null, '', `?role=${role}&room=${ROOM}${Q.get('peer') ? '&peer=' + Q.get('peer') : ''}`);
     resize();
     if (role !== 'cam' && !ctx) { // sound lives on the screen; audio must be created inside the tap for iOS
-      initAudio(); await ctx.resume();
+      initAudio();
+      // Never wait on this: without a tap or key press the browser may keep audio suspended (see unlockAudio).
+      ctx.resume().catch(() => {});
       hands.Left.voice = new Voice(); hands.Right.voice = new Voice(); tapVoice = new Voice();
       tapVoice.shape({ bright: 0.7, space: 0.6, shimmer: 0.1, pan: 0 });
     }
@@ -596,6 +602,10 @@ async function start(chosen) {
     btns.forEach(b => b.disabled = false);
   }
 }
+// Browsers only let a page make sound after some user input. The screen role starts by itself, so the
+// first key press, remote button, click or touch (whenever it comes) unlocks the sound.
+function unlockAudio() { if (ctx && ctx.state !== 'running') ctx.resume().catch(() => {}); }
+for (const ev of ['keydown', 'pointerdown', 'touchstart', 'click']) addEventListener(ev, unlockAudio, true);
 function keepAwake() { navigator.wakeLock?.request('screen').catch(() => {}); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && role) keepAwake(); });
 document.querySelectorAll('.go').forEach(b => {
@@ -603,6 +613,7 @@ document.querySelectorAll('.go').forEach(b => {
   b.onclick = () => start(b.dataset.role);
 });
 $('room').textContent = 'Room: ' + ROOM;
+if (role === 'view') start('view'); // a screen link starts by itself: nobody can tap a TV
 
 // ---------- controls ----------
 function setSound(i) {
