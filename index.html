@@ -976,6 +976,9 @@ function loadScript(src) {
     document.head.append(el);
   });
 }
+// localStorage can be blocked (private mode, settings); remembering the backend is only a shortcut
+const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
+                set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
 const tfLib = lib => loadScript(`https://cdn.jsdelivr.net/npm/@${lib}`);
 async function makeDetector(backend) {
   if (!await tf.setBackend(backend)) throw new Error(backend + ' unavailable');
@@ -1006,23 +1009,25 @@ async function createDetector() {
     if (!ok) options = options.filter(b => b !== 'webgpu');
   }
   if (!options.length) options = ['webgl'];
-  const memo = `hitl-backend-${DET}`, known = BACKEND === 'auto' && localStorage.getItem(memo);
+  const memo = `hitl-backend-${DET}`, known = BACKEND === 'auto' && store.get(memo);
   if (options.includes(known)) options = [known];
   let best = null;
   for (const b of options) {
+    let slow;
     try {
       if (options.length > 1) $('msg').textContent = `Timing body tracking on ${b}…`;
-      // a backend that takes too long to even start (shader compile) is not the fast one: skip it
-      const trial = (async () => { const d = await makeDetector(b); return { d, ms: options.length > 1 ? await timeDetector(d) : 0 }; })();
-      const { d, ms } = options.length > 1 && b !== options[options.length - 1]
-        ? await Promise.race([trial, new Promise((_, no) => setTimeout(() => no(new Error(b + ' too slow to start')), 20000))]) : await trial;
+      // WebGPU that takes too long to even start (shader compile) is not the fast one. TensorFlow.js can't
+      // cancel a backend switch, so remember WebGL and start again from a clean page.
+      if (b === 'webgpu' && options.length > 1)
+        slow = setTimeout(() => { store.set(memo, 'webgl'); if (store.get(memo) === 'webgl') location.reload(); }, 20000);
+      const d = await makeDetector(b), ms = options.length > 1 ? await timeDetector(d) : 0;
       console.log(`MoveNet on ${b}: ${ms.toFixed(1)} ms`);
       if (!best || ms < best.ms) { best?.d.dispose(); best = { d, b, ms }; } else d.dispose();
-    } catch (e) { console.warn(b, e); }
+    } catch (e) { console.warn(b, e); } finally { clearTimeout(slow); }
   }
   if (!best) best = { d: await makeDetector('webgl'), b: 'webgl' };
   if (tf.getBackend() !== best.b) await tf.setBackend(best.b);
-  if (BACKEND === 'auto') localStorage.setItem(memo, best.b);
+  if (BACKEND === 'auto') store.set(memo, best.b);
   detector = best.d; stat.delegate = best.b;
 }
 
