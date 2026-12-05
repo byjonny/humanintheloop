@@ -39,7 +39,7 @@ Live (GitHub Pages, from `main`):
   front to back, crossfading over a metre at each border.
 - **Where you stand across the room (y)** steers the harmony: near the left wall the chords stay calm and at home,
   near the right wall they get darker (borrowed chords). A string pad plays the chords, a new one every 3 s,
-  picked by a small algorithm (which chords naturally follow, how close each is to what you ask for, how smoothly
+  or already on the next beat (after at least 1.5 s) when you have walked far across the room, picked by a small algorithm (which chords naturally follow, how close each is to what you ask for, how smoothly
   the voices move). With nobody in the room the harmony drifts home.
 - All sound is synthesized in the browser (Web Audio), no samples.
 - On the computer, touch / mouse plays the right arm without a camera (up/down = height, moving = loudness,
@@ -64,7 +64,9 @@ Options on the links:
 | `cams` | computer | `front` | which phones to listen to; `front,back` adds a phone `&cam=back` at the back wall |
 | `movemin`, `movefull` | computer | `0.4`, `2.5` | arm speed (torso lengths per second) where sound starts / is at full; raise `movemin` if still arms make sound |
 | `det` | phone | `512` | detection resolution (multiple of 32); `640` finds people further away, costs more GPU time |
-| `fov` | phone | `67` | the camera's field of view across the long side of the picture, in degrees |
+| `fov` | phone | `67` (`106` with `lens=ultra`) | the camera's field of view across the long side of the picture, in degrees |
+| `lens` | phone | `wide` | `ultra` = the iPhone's ultra-wide back camera: sees the whole 4 m width from 1.5 m in front of the phone (the normal one from 3 m), but people look half as big, so the far end is harder |
+| `backend` | phone | `auto` | `auto` times WebGPU (iOS 26 Safari, Chrome) against WebGL on the first start and keeps the faster on that phone; `webgl` / `webgpu` force one |
 | `facing` | phone | `environment` | `user` = use the front (selfie) camera |
 
 The devices talk directly over WebRTC (PeerJS), using PeerJS's public server only to find each other, so

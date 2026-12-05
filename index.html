@@ -83,7 +83,13 @@ const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const MODEL_URL = new URL('models/movenet-multipose/model.json', location.href).href;
 const DET = Math.max(256, Math.round(num('det', 512) / 32) * 32);   // must be a multiple of 32
 const SEEN = 0.3;             // keypoint score above which a joint counts as seen
-const FOV = num('fov', 67);   // the phone camera's field of view across the long side of the image, degrees
+// &lens=ultra uses the phone's ultra-wide back camera (iPhone 11 and later): it sees the whole 4 m width from
+// 1.5 m in front of the phone instead of 3 m, but people look half as big, so the far end is harder to see.
+const LENS = Q.get('lens') === 'ultra' ? 'ultra' : 'wide';
+// the camera's field of view across the long side of the image, degrees (iPhone: wide ≈ 67, ultra-wide ≈ 106)
+const FOV = num('fov', LENS === 'ultra' ? 106 : 67);
+// the GPU backend for the model: 'auto' times WebGPU against WebGL once on this phone and keeps the faster
+const BACKEND = ['webgl', 'webgpu'].includes(Q.get('backend')) ? Q.get('backend') : 'auto';
 
 // ---------- the room (metres) ----------
 // z runs from the front of the room (0) to the back (LEN); y across it from the left wall (0) to the right
@@ -103,6 +109,10 @@ function camGeom(name) {
 // ---------- music: chords, and the algorithm that picks the next one ----------
 const KEY = 50;                          // D; every chord below is relative to it
 const BAR_MS = 3000;                     // one chord per bar (4 beats at 80 BPM)
+const BEAT_MS = BAR_MS / 4;
+// Moving across the room changes the chord without waiting for the bar: when the chord is this far from the
+// color asked for, a new one comes on the next beat (but a chord always lasts at least 2 beats).
+const FAR = 0.3, MIN_BEATS = 2;
 const TOP = 0.12, BOTTOM = 0.88;         // playable vertical region when playing by touch (fraction of screen)
 
 // Chord vocabulary: D major plus a few borrowed chords.
@@ -778,16 +788,21 @@ function drawCamOverlay() {
 
 // ---------- conductor: picks the chords ----------
 // Runs on the computer that plays the sound. Each bar it asks nextChord() for a chord near the color the
-// person's left/right position asks for. With nobody in the room, the harmony drifts back home.
-let nextBarAt = 0;
+// person's left/right position asks for, sooner when they moved far across the room. With nobody in the room,
+// the harmony drifts back home.
+let nextBeatAt = 0, beats = 0;
 function conduct() {
   const now = performance.now();
   if (now - lastTrack > 50) track(now, null);            // nothing from the phones: let the sound fade
   if (tap.down) harmony.target = tap.lat;
   else if (person.present) harmony.target = clamp01(person.y / WID);
   else harmony.target = lerp(harmony.target, 0.1, 0.002);
-  if (now < nextBarAt) return;
-  nextBarAt = now - nextBarAt < BAR_MS ? nextBarAt + BAR_MS : now + BAR_MS; // steady bars; restart after a stall
+  if (now < nextBeatAt) return;
+  nextBeatAt = now - nextBeatAt < BEAT_MS ? nextBeatAt + BEAT_MS : now + BEAT_MS; // steady beats; restart after a stall
+  beats++;
+  const far = harmony.voicing && Math.abs(CHORDS[harmony.key].color - harmony.target) > FAR;
+  if (harmony.voicing && beats < 4 && !(far && beats >= MIN_BEATS)) return;
+  beats = 0;
   const pick = harmony.voicing ? nextChord(harmony.key, harmony.recent, harmony.target, harmony.voicing)
                                : { k: 'I', v: voiceChord(CHORDS.I, null) };      // the first bar: home
   harmony.recent = [...harmony.recent, pick.k].slice(-4);
@@ -866,7 +881,7 @@ function onHubData(name, d) {
 }
 
 // ---------- latency stats ----------
-const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-' };
+const stat = { fps: 0, infer: 0, age: null, frames: 0, t0: performance.now(), delegate: '-', lens: LENS };
 const ema = (old, v, k = 0.1) => old ? old + (v - old) * k : v;
 function updateHud() {
   $('hint').classList.toggle('hidden', !(role === 'view' && ctx && ctx.state !== 'running'));
@@ -880,7 +895,7 @@ function updateHud() {
   const personLine = (person.present ? `person     z ${person.z.toFixed(1)} m · y ${person.y.toFixed(1)} m · arms from ${person.primary}\n`
                                      : 'person     nobody seen\n') + `sound      ${mix}${soundMode ? ' (fixed)' : ''}\n`;
   const chordLine = `harmony    ${harmony.voicing ? CHORDS[harmony.key].name + ' · bar ' + harmony.bar : '–'} · steering ${(harmony.target * 100).toFixed(0)}%\n`;
-  const camLines = `camera     ${video.videoWidth}x${video.videoHeight} @ ${stat.fps.toFixed(0)} fps · MoveNet @${DET}px\n` +
+  const camLines = `camera     ${video.videoWidth}x${video.videoHeight} @ ${stat.fps.toFixed(0)} fps · ${stat.lens} · MoveNet @${DET}px\n` +
     `inference  ${stat.infer.toFixed(1)} ms (${stat.delegate})\n` +
     `frame age  ${stat.age != null ? stat.age.toFixed(0) + ' ms' : 'n/a'}\n`;
   if (role === 'view') {
@@ -961,17 +976,54 @@ function loadScript(src) {
     document.head.append(el);
   });
 }
+const tfLib = lib => loadScript(`https://cdn.jsdelivr.net/npm/@${lib}`);
+async function makeDetector(backend) {
+  if (!await tf.setBackend(backend)) throw new Error(backend + ' unavailable');
+  await tf.ready();
+  // smoothing happens on the computer (One Euro filters), so the phone sends raw keypoints, with no extra lag
+  const d = await poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,
+    { modelType: poseDetection.movenet.modelType.MULTIPOSE_LIGHTNING, multiPoseMaxDimension: DET, modelUrl: MODEL_URL,
+      enableTracking: false, enableSmoothing: false });
+  await d.estimatePoses(video);   // compile the GPU programs before the first real frame
+  return d;
+}
+async function timeDetector(d, n = 10) {
+  await d.estimatePoses(video);
+  const t = performance.now();
+  for (let i = 0; i < n; i++) await d.estimatePoses(video);
+  return (performance.now() - t) / n;
+}
+// WebGPU (Safari 26 / iOS 26, Chrome) can be faster than WebGL, but not on every phone: with &backend=auto the
+// first start times both and remembers the faster one on this phone (&backend=webgl or webgpu forces one).
 async function createDetector() {
   for (const lib of ['tensorflow/tfjs-core@4.22.0/dist/tf-core.min.js', 'tensorflow/tfjs-converter@4.22.0/dist/tf-converter.min.js',
                      'tensorflow/tfjs-backend-webgl@4.22.0/dist/tf-backend-webgl.min.js', 'tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js'])
-    await loadScript(`https://cdn.jsdelivr.net/npm/@${lib}`);
-  await tf.setBackend('webgl'); await tf.ready();
-  stat.delegate = tf.getBackend();
-  // smoothing happens on the computer (One Euro filters), so the phone sends raw keypoints, with no extra lag
-  detector = await poseDetection.createDetector(poseDetection.SupportedModels.MoveNet,
-    { modelType: poseDetection.movenet.modelType.MULTIPOSE_LIGHTNING, multiPoseMaxDimension: DET, modelUrl: MODEL_URL,
-      enableTracking: false, enableSmoothing: false });
-  await detector.estimatePoses(video);   // compile the GPU programs before the first real frame
+    await tfLib(lib);
+  let options = BACKEND === 'auto' ? ['webgpu', 'webgl'] : [BACKEND];
+  if (options.includes('webgpu')) {
+    const ok = navigator.gpu && await navigator.gpu.requestAdapter().catch(() => null) &&
+      await tfLib('tensorflow/tfjs-backend-webgpu@4.22.0/dist/tf-backend-webgpu.min.js').then(() => true, () => false);
+    if (!ok) options = options.filter(b => b !== 'webgpu');
+  }
+  if (!options.length) options = ['webgl'];
+  const memo = `hitl-backend-${DET}`, known = BACKEND === 'auto' && localStorage.getItem(memo);
+  if (options.includes(known)) options = [known];
+  let best = null;
+  for (const b of options) {
+    try {
+      if (options.length > 1) $('msg').textContent = `Timing body tracking on ${b}…`;
+      // a backend that takes too long to even start (shader compile) is not the fast one: skip it
+      const trial = (async () => { const d = await makeDetector(b); return { d, ms: options.length > 1 ? await timeDetector(d) : 0 }; })();
+      const { d, ms } = options.length > 1 && b !== options[options.length - 1]
+        ? await Promise.race([trial, new Promise((_, no) => setTimeout(() => no(new Error(b + ' too slow to start')), 20000))]) : await trial;
+      console.log(`MoveNet on ${b}: ${ms.toFixed(1)} ms`);
+      if (!best || ms < best.ms) { best?.d.dispose(); best = { d, b, ms }; } else d.dispose();
+    } catch (e) { console.warn(b, e); }
+  }
+  if (!best) best = { d: await makeDetector('webgl'), b: 'webgl' };
+  if (tf.getBackend() !== best.b) await tf.setBackend(best.b);
+  if (BACKEND === 'auto') localStorage.setItem(memo, best.b);
+  detector = best.d; stat.delegate = best.b;
 }
 
 async function start(chosen, camName) {
@@ -999,6 +1051,14 @@ async function start(chosen, camName) {
       for (const video of [{ facingMode, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } }, { facingMode }, true]) {
         try { stream = await navigator.mediaDevices.getUserMedia({ audio: false, video }); break; } // fall back to plainer requests
         catch (e) { if (video === true) throw e; }
+      }
+      if (LENS === 'ultra') {   // device names are only readable once the camera is allowed
+        const ultra = (await navigator.mediaDevices.enumerateDevices()).find(d => d.kind === 'videoinput' && /ultra/i.test(d.label));
+        if (ultra) {
+          stream.getTracks().forEach(t => t.stop());
+          stream = await navigator.mediaDevices.getUserMedia({ audio: false,
+            video: { deviceId: { exact: ultra.deviceId }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } } });
+        } else stat.lens = 'wide (no ultra-wide camera found)';
       }
       video.srcObject = stream; await video.play();
       msg.textContent = 'Loading body tracking (~9 MB, first time only)…';
