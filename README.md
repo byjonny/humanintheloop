@@ -1,34 +1,70 @@
 # node-hackathon
 
-Hand-tracked live music. Current state: a single-page latency demo.
+Body-tracked live music for a room: a phone watches the room, a computer plays the sound and the visuals.
 
-## Demo (`index.html`)
+## The room
 
-- A soft colour orb on a white screen; your hands show up as a 3D relief pushing through it.
-- A soft string pad plays a chord progression in D major, a new chord every bar (3 s). Each next chord is picked
-  by a small algorithm: which chords naturally follow the current one, how close each is to where the playing
-  hands point (left = calm, at home; right = darker, borrowed chords), and how smoothly the voices move.
-- Pinch thumb + index to play a note on top. Each hand is its own voice (Sound: Strings = violin right, cello
-  left; Flute; Harp; Celesta), the left hand lower. Notes snap to the current chord, so they always fit; a held
-  note moves to the nearest fitting note when the chord changes. With nobody playing, the harmony drifts home.
-- Controls per hand: height = pitch, left/right = harmony (and pan), finger openness = brightness,
-  distance to camera = dry vs. spacious, tilt = vibrato and an octave shimmer.
+```
+          left wall (y = 0): calm chords
+        ┌───────────────────────────────────────┐
+  phone ▶  Strings  │  Flute  │  Harp  │ Celesta │
+ (0, 2) │        z: 0 m → 8 m along the room    │
+        └───────────────────────────────────────┘
+          right wall (y = 4 m): darker chords
+```
+
+- One phone stands in the middle of the front wall, held sideways (landscape), back camera looking down the
+  room. It runs MoveNet MultiPose Lightning (TensorFlow.js, on the phone's GPU) and sends only 13 body keypoints
+  (a few hundred bytes per frame) to the computer.
+- MultiPose looks at the whole picture at 512 px (`&det=640` for more), so it still finds people at the far end
+  of the room. On photos of this room, shrunk to look further away, it found a person about 60 px tall; the
+  single-person MoveNet Thunder needed twice that, and MediaPipe's BlazePose (which finds people through their
+  face) missed people seen from behind.
+- From that one view the computer works out where you stand (the direction the phone sees you in, and how big
+  you look) and what your arms do. A second phone at the back wall can be added with `&cams=front,back`.
+
+## Playing
+
+- **Move your arms** to play, like bowing: the more an arm moves, the louder and brighter its voice; when it stops,
+  the note fades. Walking around doesn't count, only the arms moving against the body.
+- **Arm height** picks the note: hanging low = low, straight up = high. Notes snap to the current chord.
+  Each arm is its own voice; the left arm plays lower.
+- **Where you stand along the room (z)** picks the instrument: Strings (violin / cello), Flute, Harp, Celesta from
+  front to back, crossfading over a metre at each border.
+- **Where you stand across the room (y)** steers the harmony: near the left wall the chords stay calm and at home,
+  near the right wall they get darker (borrowed chords). A string pad plays the chords, a new one every 3 s,
+  picked by a small algorithm (which chords naturally follow, how close each is to what you ask for, how smoothly
+  the voices move). With nobody in the room the harmony drifts home.
 - All sound is synthesized in the browser (Web Audio), no samples.
-- Tap the screen to play directly, as a touch-latency baseline.
-- The top-left readout shows camera fps, inference time, frame age and audio output latency.
+- On the computer, touch / mouse plays the right arm without a camera (up/down = height, moving = loudness,
+  left/right = chords). "Sound: Room" can be switched to one fixed instrument.
+- With Stats on, the readout shows the phone (fps, inference, frame age, network) and the end-to-end latency,
+  and a small map shows the zones, the phone and where you stand.
 
-### Phone as camera, separate screen
+## Setting it up
 
-Open the same page on two devices with the same room code:
+Open the same page with the same room code. Both links start by themselves:
 
-- Phone: `?role=cam&room=node` — runs the camera and hand tracking, sends the hand landmarks.
-- Screen: `?role=view&room=node` — draws the visuals and plays the sound. Any number of screens can join.
-  It starts by itself; if the browser blocks sound, one key press or click on that device unlocks it.
-  The phone picks the chords and sends each one to the screens, so every screen plays the same harmony.
+- Phone: `?role=cam&room=node` — shows its camera picture with the skeleton it finds, for aiming.
+- Computer: `?role=view&room=node` — plays the sound and draws the visuals. If the browser blocks sound, one key
+  press or click on the computer unlocks it.
+
+Options on the links:
+
+| Option | Where | Default | Meaning |
+|---|---|---|---|
+| `len`, `wid` | computer | `8`, `4` | room size in metres |
+| `front` | computer | `0,2` | where the phone stands, as `z,y` in metres (it is aimed at the middle of the room) |
+| `cams` | computer | `front` | which phones to listen to; `front,back` adds a phone `&cam=back` at the back wall |
+| `movemin`, `movefull` | computer | `0.4`, `2.5` | arm speed (torso lengths per second) where sound starts / is at full; raise `movemin` if still arms make sound |
+| `det` | phone | `512` | detection resolution (multiple of 32); `640` finds people further away, costs more GPU time |
+| `fov` | phone | `67` | the camera's field of view across the long side of the picture, in degrees |
+| `facing` | phone | `environment` | `user` = use the front (selfie) camera |
 
 The devices talk directly over WebRTC (PeerJS), using PeerJS's public server only to find each other, so
-there is no backend to deploy. `&peer=host:port` points both at a self-hosted PeerJS server instead.
-Without a `role` the page offers all three modes, including everything on one device (`?role=solo`).
+there is no backend to deploy. `&peer=host:port` points everything at a self-hosted PeerJS server instead.
+Without a `role` the page offers all modes, including everything on one device (`?role=solo`).
 
-It is one static file (MediaPipe hand tracking + Web Audio + a WebGL shader). The camera needs HTTPS or
-`localhost`, so serve it from any HTTPS static host, or locally with `python3 -m http.server`.
+It is one static page (MoveNet via TensorFlow.js + Web Audio + a WebGL shader) plus the model files in `models/`
+(~9 MB, downloaded once per phone). The camera needs HTTPS or `localhost`, so serve it from any HTTPS static
+host, or locally with `python3 -m http.server`.
