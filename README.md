@@ -1,6 +1,12 @@
-# node-hackathon
+# human in the loop
 
 Body-tracked live music for a room: a phone watches the room, a computer plays the sound and the visuals.
+
+Live (GitHub Pages, from `main`):
+
+- Phone: <https://byjonny.github.io/humanintheloop/?role=cam&room=node>
+- Computer: <https://byjonny.github.io/humanintheloop/?role=view&room=node>
+- Everything on one device: <https://byjonny.github.io/humanintheloop/?role=solo>
 
 ## The room
 
