@@ -833,7 +833,19 @@ function initCamNet() {
     c.on('data', d => { if (d?.t === 'p') c.send({ t: 'q', ts: d.ts }); });
     c.on('close', drop); c.on('error', drop);
   });
-  peer.on('disconnected', () => { net.status = 'reconnecting…'; if (!peer.destroyed) peer.reconnect(); });
+  peer.on('disconnected', () => {
+    net.status = 'reconnecting…';
+    if (peer.destroyed) return;
+    try { peer.reconnect(); } catch (e) {}
+    // PeerJS tries once and can then hang on "reconnecting" for good (flaky Wi-Fi, Safari in the background),
+    // and screens can't find this phone meanwhile: if it isn't back soon, start over with a fresh connection.
+    const p = peer; clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => {
+      if (p !== peer || p.destroyed || !p.disconnected) return;
+      if (conns.some(c => c.open)) { p.emit('disconnected'); return; }   // keep screens already streaming
+      p.destroy(); conns = []; initCamNet();
+    }, 5000);
+  });
   peer.on('error', e => {
     net.status = e.type === 'unavailable-id' ? `room "${ROOM}" already has a "${CAM}" phone` : 'error: ' + e.type;
     if (['unavailable-id', 'network', 'server-error', 'socket-error', 'socket-closed'].includes(e.type)) {
@@ -848,7 +860,17 @@ function initViewNet() {
   net.status = 'connecting…';
   peer = new Peer(peerOpts());
   peer.on('open', () => { net.status = 'online'; reinit = false; CAM_NAMES.forEach(connectHub); });
-  peer.on('disconnected', () => { if (!peer.destroyed) peer.reconnect(); });
+  peer.on('disconnected', () => {
+    net.status = 'reconnecting…';
+    if (peer.destroyed) return;
+    try { peer.reconnect(); } catch (e) {}
+    const p = peer;   // same as on the phone: if reconnecting hangs, start over
+    setTimeout(() => {
+      if (p !== peer || p.destroyed || !p.disconnected) return;
+      if (Object.values(hubs).some(h => h.conn?.open)) { p.emit('disconnected'); return; }
+      p.destroy(); reinit = true; initViewNet();
+    }, 5000);
+  });
   peer.on('error', e => {
     const name = CAM_NAMES.find(n => String(e.message).includes(hubId(n)));
     if (e.type === 'peer-unavailable' && name) { hubs[name].status = 'waiting for phone…'; retryHub(name, 1500); }
